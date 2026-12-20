@@ -7,7 +7,12 @@ ART="$(cd "$(dirname "$0")" && pwd)"
 SDK="${ANDROID_SDK:-$ART/sdk}"
 BT="$SDK/build-tools/34.0.0"
 PLAT="$SDK/platforms/android-33/android.jar"
-P="$ART"  # 源码包内的 AndroidManifest.xml / res / src 就在 build.sh 旁边
+# 兼容两种目录结构：build.sh 与源码同级（源码包解压后），或源码在 ./MideaRemote 子目录（开发时）
+if [ -f "$ART/AndroidManifest.xml" ]; then
+  P="$ART"
+else
+  P="$ART/MideaRemote"
+fi
 OUT="$ART/build"
 APK_OUT="${1:-$ART/out/美的空调遥控器.apk}"
 
@@ -26,8 +31,8 @@ echo "[2/6] aapt2 link"
   --java "$OUT/gen" \
   --min-sdk-version 21 \
   --target-sdk-version 33 \
-  --version-code 1 \
-  --version-name 1.0 \
+  --version-code 2 \
+  --version-name 1.1 \
   --auto-add-overlay
 
 echo "[3/6] javac"

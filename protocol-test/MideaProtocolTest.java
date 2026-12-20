@@ -27,6 +27,80 @@ public class MideaProtocolTest {
         }
     }
 
+    /** 老款美的 R05D（0xB2）协议：对照规格书与多份实测帧 */
+    static void testOldProtocol() {
+        System.out.println("---- R05D / 0xB2 (old Midea) ----");
+        // 关机固定帧
+        long off = MideaProtocol.buildB2State(false, MideaProtocol.MODE_COOL, MideaProtocol.FAN_AUTO, 25);
+        checkEq("B2 off", off, 0xB27BE0L);
+        check("B2 off wire = B2 4D 7B 84 E0 1F",
+                MideaProtocol.hex24(off).equals("B2 4D 7B 84 E0 1F"));
+        // 自动/制冷 25℃（规格书示例）：B=0xBF C=0xC0 -> 线上 B2 4D BF 40 C0 3F
+        long s1 = MideaProtocol.buildB2State(true, MideaProtocol.MODE_COOL, MideaProtocol.FAN_AUTO, 25);
+        checkEq("B2 cool auto-fan 25C", s1, 0xB2BFC0L);
+        check("B2 cool 25C wire = B2 4D BF 40 C0 3F",
+                MideaProtocol.hex24(s1).equals("B2 4D BF 40 C0 3F"));
+        // 制冷 27℃ 高风：B=0x3F C=0x90
+        long s2 = MideaProtocol.buildB2State(true, MideaProtocol.MODE_COOL, MideaProtocol.FAN_HIGH, 27);
+        check("B2 cool high 27C wire = B2 4D 3F C0 90 6F",
+                MideaProtocol.hex24(s2).equals("B2 4D 3F C0 90 6F"));
+        // 制热 22℃ 自动风：实测帧 B2 4D BF 40 7C 83
+        long s3 = MideaProtocol.buildB2State(true, MideaProtocol.MODE_HEAT, MideaProtocol.FAN_AUTO, 22);
+        check("B2 heat auto-fan 22C wire = B2 4D BF 40 7C 83",
+                MideaProtocol.hex24(s3).equals("B2 4D BF 40 7C 83"));
+        // 抽湿 22℃：风速强制固定风，实测帧 B2 4D 1F E0 74 8B
+        long s4 = MideaProtocol.buildB2State(true, MideaProtocol.MODE_DRY, MideaProtocol.FAN_HIGH, 22);
+        check("B2 dry 22C wire = B2 4D 1F E0 74 8B (fan forced fixed)",
+                MideaProtocol.hex24(s4).equals("B2 4D 1F E0 74 8B"));
+        // 自动 22℃：实测帧 B2 4D 1F E0 78 87
+        long s5 = MideaProtocol.buildB2State(true, MideaProtocol.MODE_AUTO, MideaProtocol.FAN_LOW, 22);
+        check("B2 auto 22C wire = B2 4D 1F E0 78 87 (fan forced fixed)",
+                MideaProtocol.hex24(s5).equals("B2 4D 1F E0 78 87"));
+        // 送风 低风：温度码固定 E，实测帧 B2 4D 9F 60 E4 1B
+        long s6 = MideaProtocol.buildB2State(true, MideaProtocol.MODE_FAN, MideaProtocol.FAN_LOW, 25);
+        check("B2 fan-only low wire = B2 4D 9F 60 E4 1B",
+                MideaProtocol.hex24(s6).equals("B2 4D 9F 60 E4 1B"));
+        // 摆风固定帧
+        check("B2 swing wire = B2 4D 6B 94 E0 1F",
+                MideaProtocol.hex24(MideaProtocol.B2_SWING).equals("B2 4D 6B 94 E0 1F"));
+
+        // 全部温度 17..30 都能映射到规格书码表且互不重复
+        int[] expectTemp = {0, 1, 3, 2, 6, 7, 5, 4, 12, 13, 9, 8, 10, 11};
+        boolean tempOk = true;
+        for (int t = 17; t <= 30; t++) {
+            long st = MideaProtocol.buildB2State(true, MideaProtocol.MODE_COOL, MideaProtocol.FAN_AUTO, t);
+            if (((st >> 4) & 0xF) != expectTemp[t - 17]) tempOk = false;
+        }
+        check("B2 temp code table 17..30", tempOk);
+
+        // 波形结构：一组 = 两帧相同内容，每帧 100 项
+        int[] p = MideaProtocol.buildB2Pattern(s1, 1);
+        check("B2 pattern length (1 pair) = 200", p.length == 200);
+        check("B2 header 4400/4400", p[0] == 4400 && p[1] == 4400);
+        check("B2 separator 540/5220", p[98] == 540 && p[99] == 5220);
+        boolean same = true;
+        for (int i = 0; i < 100; i++) {
+            if (p[i] != p[100 + i]) same = false;
+        }
+        check("B2 second frame identical to first", same);
+        int[] expectB2 = {1620, 540, 1620, 1620, 540, 540, 1620, 540}; // 0xB2 = 1011 0010
+        boolean bitsOk = true;
+        for (int i = 0; i < 8; i++) {
+            if (p[2 + i * 2] != 540 || p[3 + i * 2] != expectB2[i]) bitsOk = false;
+        }
+        check("B2 first byte 0xB2 MSB-first", bitsOk);
+        // 第 2 字节应为反码 0x4D
+        int[] expect4D = {540, 1620, 540, 540, 1620, 1620, 540, 1620}; // 0x4D = 0100 1101
+        boolean invOk = true;
+        for (int i = 0; i < 8; i++) {
+            if (p[18 + i * 2] != 540 || p[19 + i * 2] != expect4D[i]) invOk = false;
+        }
+        check("B2 second byte is ~0xB2 = 0x4D", invOk);
+        long total = 0;
+        for (int i = 0; i < 100; i++) total += p[i];
+        System.out.println("B2 one frame duration = " + (total / 1000.0) + " ms; one pair = " + (2 * total / 1000.0) + " ms");
+    }
+
     static void checkEq(String name, long got, long want) {
         boolean ok = got == want;
         if (!ok) {
@@ -163,6 +237,8 @@ public class MideaProtocolTest {
         long total = 0;
         for (int v : p1) total += v;
         System.out.println("one round duration = " + (total / 1000.0) + " ms, entries=" + p1.length);
+
+        testOldProtocol();
 
         System.out.println(failures == 0 ? "ALL PASSED" : (failures + " FAILURES"));
         if (failures != 0) System.exit(1);

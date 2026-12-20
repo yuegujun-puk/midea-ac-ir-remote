@@ -8,7 +8,7 @@ import android.os.Looper;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** 负责把 48 位指令变成 38kHz 红外波形发射出去（后台线程，避免卡界面） */
+/** 负责把指令变成 38kHz 红外波形发射出去（后台线程，避免卡界面） */
 public class IrSender {
 
     public interface Callback {
@@ -45,7 +45,18 @@ public class IrSender {
         this.callback = cb;
     }
 
-    public void send(final long state, final int rounds) {
+    /** 发射“新款”美的 48 位指令（0xA1 帧，正码 + 反码） */
+    public void sendNew(long state48, int rounds) {
+        submit(MideaProtocol.buildPattern(state48, rounds));
+    }
+
+    /** 发射“老款”美的 R05D 指令（0xB2 帧，一次连发两帧相同内容） */
+    public void sendOld(long payload24, int pairs) {
+        submit(MideaProtocol.buildB2Pattern(payload24, pairs));
+    }
+
+    /** 通用入口：发射任意波形数组 */
+    public void submit(final int[] pattern) {
         if (!isAvailable()) {
             if (callback != null) callback.onResult(false, "no_ir");
             return;
@@ -55,7 +66,6 @@ public class IrSender {
             public void run() {
                 String error = null;
                 try {
-                    int[] pattern = MideaProtocol.buildPattern(state, rounds);
                     cim.transmit(MideaProtocol.CARRIER_HZ, pattern);
                 } catch (Throwable t) {
                     error = String.valueOf(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
@@ -70,5 +80,24 @@ public class IrSender {
                 });
             }
         });
+    }
+
+    /** 诊断文本：本机红外发射器是否可用、支持哪些载波频率 */
+    public String describe() {
+        if (!isAvailable()) return "不可用（这台手机没有红外发射器）";
+        StringBuilder sb = new StringBuilder("可用");
+        try {
+            ConsumerIrManager.CarrierFrequencyRange[] ranges = cim.getCarrierFrequencies();
+            if (ranges != null && ranges.length > 0) {
+                sb.append("，支持载波 ");
+                for (int i = 0; i < ranges.length; i++) {
+                    if (i > 0) sb.append("、");
+                    sb.append(ranges[i].getMinFrequency() / 1000).append("–")
+                            .append(ranges[i].getMaxFrequency() / 1000).append("kHz");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return sb.toString();
     }
 }

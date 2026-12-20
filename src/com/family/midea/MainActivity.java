@@ -69,17 +69,16 @@ public class MainActivity extends Activity {
                     + "【调温度 / 换模式】\n"
                     + "空调开机以后才能调：用 － 和 ＋ 调温度；点“制冷 / 制热 / 除湿 / 送风 / 自动”换模式；点“自动风 / 低风 / 中风 / 高风”调风量。\n\n"
                     + "【没有反应怎么办】\n"
-                    + "1. 走到离空调 1 米以内，再按一次。\n"
-                    + "2. 多按两三次（每按一次都会重新发一次信号）。\n"
-                    + "3. 打开右上角“设置”，把“发射轮数”改成 2 轮或 3 轮，再试。\n"
-                    + "4. 检查手机顶部有没有被手机壳挡住。\n"
-                    + "5. 如果一打开 App 就提示“没有红外功能”，说明这台手机发不出红外信号，换家里另一台带红外功能的手机装这个 App 试试。\n\n"
-                    + "【定时关机】\n"
-                    + "点“定时”，选几小时后关机。注意：定时开始后，如果又用手机调了温度或模式，定时会按刚选的小时数重新计时。\n\n"
+                    + "1. 走到离空调 1 米以内，再按一次；多按两三次。\n"
+                    + "2. 打开右上角“设置”，把“发射轮数”改成 2 轮或 3 轮，再试。\n"
+                    + "3. 检查手机顶部有没有被手机壳挡住。\n"
+                    + "4. 用另一台手机的相机（前置摄像头更容易看到）对着本机顶部，按一下电源键：相机里能看到紫白色闪光，说明红外确实在发；看不到就是手机发不出红外。\n"
+                    + "5. 在“设置”里把“空调信号格式”分别试一次“只发老款”和“只发新款”。\n"
+                    + "6. 如果一打开 App 就提示“没有红外功能”，这台手机不带红外，换一台带红外的手机装这个 App。\n\n"
+                    + "【老款空调说明】\n"
+                    + "十几年前的老款美的（配 R05D、R51D 这类遥控器）用 0xB2 格式；较新的机型用 0xA1 格式。App 默认两种都发，不用自己选。“睡眠 / 节能 / 定时”是老款空调没有的按键，选了“只发老款”后这三个键会变灰。\n\n"
                     + "【关于这个 App】\n"
-                    + "家里人自己做的，没有广告、不收费、不联网（连联网权限都没有申请），也不会收集任何信息。\n\n"
-                    + "【专业技术信息】\n"
-                    + "适配美的空调 48 位红外协议（指令帧 0xA1，38kHz 载波，帧内含反码与校验和），覆盖大部分美的及美的系老款、新款壁挂机和柜机。";
+                    + "家里人自己做的，没有广告、不收费、不联网（连联网权限都没有申请），也不会收集任何信息。";
 
     // ---------- 状态 ----------
     private SharedPreferences prefs;
@@ -92,7 +91,10 @@ public class MainActivity extends Activity {
     private boolean sleep = false;
     private int timerHours = 0;
     private int rounds = 1;
-    private long lastCode = 0;
+    /** 信号格式：0=自动（老款+新款都发） 1=只发老款（R05D / 0xB2） 2=只发新款（0xA1） */
+    private int proto = 0;
+    /** 最近一次发出的信号文本（排查用，可能含老款与新款两行） */
+    private String lastSent = "";
     private long lastPowerClick = 0;
     private Toast toast;
 
@@ -573,13 +575,14 @@ public class MainActivity extends Activity {
         for (int i = 0; i < fanChips.length; i++) {
             styleChip(fanChips[i], i == fan ? 1 : 0);
         }
+        boolean oldOnly = proto == 1;
         styleChip(swingChip, 0);
-        styleChip(ecoChip, 0);
-        styleChip(sleepChip, sleep ? 2 : 0);
-        styleChip(timerChip, timerHours > 0 ? 2 : 0);
+        styleChip(ecoChip, oldOnly ? 3 : 0);
+        styleChip(sleepChip, oldOnly ? 3 : (sleep ? 2 : 0));
+        styleChip(timerChip, oldOnly ? 3 : (timerHours > 0 ? 2 : 0));
     }
 
-    /** style: 0=未选中 1=主色选中 2=浅蓝选中 */
+    /** style: 0=未选中 1=主色选中 2=浅蓝选中 3=不可用 */
     private void styleChip(Chip c, int style) {
         if (c == null) return;
         GradientDrawable g = new GradientDrawable();
@@ -589,12 +592,14 @@ public class MainActivity extends Activity {
         } else if (style == 2) {
             g.setColor(C_SOFT_BLUE);
         } else {
-            g.setColor(C_CARD);
+            g.setColor(style == 3 ? 0xFFF8FAFC : C_CARD);
             g.setStroke(dp(1), C_LINE);
         }
         int ripple = style == 1 ? 0x33FFFFFF : 0x1A0A7CFF;
+        if (style == 3) ripple = 0x00000000;
         c.root.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), g, null));
-        int fg = style == 1 ? 0xFFFFFFFF : (style == 2 ? C_PRIMARY : C_INK2);
+        int fg = style == 1 ? 0xFFFFFFFF
+                : (style == 2 ? C_PRIMARY : (style == 3 ? 0xFFB9C2CF : C_INK2));
         if (c.icon != null) c.icon.setColorFilter(fg);
         c.label.setTextColor(fg);
     }
@@ -665,19 +670,47 @@ public class MainActivity extends Activity {
     }
 
     private void onSleep() {
+        if (proto == 1) {
+            say("老款空调没有“睡眠”键");
+            return;
+        }
         if (!requirePower()) return;
         sleep = !sleep;
         refreshUi();
         save();
-        sendState(sleep ? "已发送：睡眠 开" : "已发送：睡眠 关");
+        int half = timerHours > 0 ? timerHours * 2 : -1;
+        String msg = sleep ? "已发送：睡眠 开" : "已发送：睡眠 关";
+        if (proto == 0) msg += "（仅新款机型支持）";
+        sendNewOnly(MideaProtocol.buildState(power, mode, fan, temp, sleep, half), msg);
     }
 
     private void onSwing() {
-        sendCode(MideaProtocol.CMD_SWING_TOGGLE, "已发送：摆风");
+        if (!canSend()) return;
+        StringBuilder sb = new StringBuilder();
+        if (proto != 2) {
+            ir.sendOld(MideaProtocol.B2_SWING, rounds);
+            sb.append("老款 B2：").append(MideaProtocol.hex24(MideaProtocol.B2_SWING));
+        }
+        if (proto != 1) {
+            if (sb.length() > 0) sb.append('\n');
+            ir.sendNew(MideaProtocol.CMD_SWING_TOGGLE, rounds);
+            sb.append("新款 A1：").append(MideaProtocol.hex(MideaProtocol.CMD_SWING_TOGGLE));
+        }
+        lastSent = sb.toString();
+        vibrate();
+        say("已发送：摆风");
     }
 
     private void onEco() {
-        sendCode(MideaProtocol.CMD_ECONO_TOGGLE, "已发送：节能");
+        if (proto == 1) {
+            say("老款空调没有“节能”键");
+            return;
+        }
+        if (!canSend()) return;
+        ir.sendNew(MideaProtocol.CMD_ECONO_TOGGLE, rounds);
+        lastSent = "新款 A1：" + MideaProtocol.hex(MideaProtocol.CMD_ECONO_TOGGLE);
+        vibrate();
+        say(proto == 0 ? "已发送：节能（仅新款机型支持）" : "已发送：节能");
     }
 
     private boolean requirePower() {
@@ -688,18 +721,40 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    private void sendState(String msg) {
-        int half = timerHours > 0 ? timerHours * 2 : -1;
-        lastCode = MideaProtocol.buildState(power, mode, fan, temp, sleep, half);
-        sendCode(lastCode, msg);
-    }
-
-    private void sendCode(long code, String msg) {
+    private boolean canSend() {
         if (!hasIr) {
             say("这台手机没有红外功能，发不出信号");
-            return;
+            return false;
         }
-        ir.send(code, rounds);
+        return true;
+    }
+
+    /** 主状态（开机 / 关机 / 温度 / 模式 / 风速）：按当前信号格式设置发送 */
+    private void sendState(String msg) {
+        if (!canSend()) return;
+        int half = timerHours > 0 ? timerHours * 2 : -1;
+        long newCode = MideaProtocol.buildState(power, mode, fan, temp, sleep, half);
+        long oldCode = MideaProtocol.buildB2State(power, mode, fan, temp);
+        StringBuilder sb = new StringBuilder();
+        if (proto != 2) {
+            ir.sendOld(oldCode, rounds);
+            sb.append("老款 B2：").append(MideaProtocol.hex24(oldCode));
+        }
+        if (proto != 1) {
+            if (sb.length() > 0) sb.append('\n');
+            ir.sendNew(newCode, rounds);
+            sb.append("新款 A1：").append(MideaProtocol.hex(newCode));
+        }
+        lastSent = sb.toString();
+        vibrate();
+        say(msg);
+    }
+
+    /** 仅新款机型才有的功能（睡眠 / 节能 / 定时）：只发 0xA1 帧 */
+    private void sendNewOnly(long newCode, String msg) {
+        if (!canSend()) return;
+        ir.sendNew(newCode, rounds);
+        lastSent = "新款 A1：" + MideaProtocol.hex(newCode);
         vibrate();
         say(msg);
     }
@@ -749,6 +804,10 @@ public class MainActivity extends Activity {
     }
 
     private void showTimerDialog() {
+        if (proto == 1) {
+            say("老款空调不支持手机定时");
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle("定时关机")
                 .setSingleChoiceItems(TIMER_LABELS, timerIndex(timerHours), new DialogInterface.OnClickListener() {
@@ -758,7 +817,10 @@ public class MainActivity extends Activity {
                         timerHours = TIMER_HOURS[which];
                         refreshUi();
                         save();
-                        sendState(timerHours > 0 ? ("已发送：定时 " + timerHours + " 小时后关机") : "已发送：取消定时");
+                        int half = timerHours > 0 ? timerHours * 2 : -1;
+                        String msg = timerHours > 0 ? ("已发送：定时 " + timerHours + " 小时后关机") : "已发送：取消定时";
+                        if (proto == 0) msg += "（仅新款机型支持）";
+                        sendNewOnly(MideaProtocol.buildState(power, mode, fan, temp, sleep, half), msg);
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -777,12 +839,52 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24), dp(6), dp(24), dp(4));
 
+        // ① 信号格式
+        TextView title0 = new TextView(this);
+        title0.setText("空调信号格式");
+        title0.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        title0.setTypeface(Typeface.DEFAULT_BOLD);
+        title0.setTextColor(C_INK);
+        box.addView(title0);
+
+        TextView hint0 = new TextView(this);
+        hint0.setText("默认“自动”，老款、新款两种信号都会发，不用自己挑。老款空调的遥控器型号一般是 R05D、R51D 这类；较新的机型是 R51、RG57 这类。");
+        hint0.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        hint0.setTextColor(C_INK2);
+        hint0.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams h0lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        h0lp.topMargin = dp(4);
+        box.addView(hint0, h0lp);
+
+        final RadioGroup prg = new RadioGroup(this);
+        String[] plabels = {"自动（老款、新款都发）（推荐）", "只发老款（R05D / 0xB2，老式空调）", "只发新款（A1，较新的空调）"};
+        for (int i = 0; i < plabels.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(2000 + i);
+            rb.setText(plabels[i]);
+            rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            rb.setTextColor(C_INK);
+            rb.setTag(Integer.valueOf(i));
+            rb.setPadding(dp(4), dp(9), dp(4), dp(9));
+            prg.addView(rb);
+        }
+        prg.check(2000 + Math.max(0, Math.min(2, proto)));
+        LinearLayout.LayoutParams prglp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        prglp.topMargin = dp(4);
+        box.addView(prg, prglp);
+
+        // ② 发射轮数
         TextView title = new TextView(this);
         title.setText("每按一次，发射几轮信号？");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(C_INK);
-        box.addView(title);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(16);
+        box.addView(title, tlp);
 
         TextView hint = new TextView(this);
         hint.setText("一般 1 轮就够了。如果空调反应时有时无，可以改成 2 轮或 3 轮。");
@@ -800,28 +902,31 @@ public class MainActivity extends Activity {
             RadioButton rb = new RadioButton(this);
             rb.setId(1000 + i);
             rb.setText(labels[i]);
-            rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            rb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             rb.setTextColor(C_INK);
             rb.setTag(Integer.valueOf(i + 1));
-            rb.setPadding(dp(4), dp(10), dp(4), dp(10));
+            rb.setPadding(dp(4), dp(9), dp(4), dp(9));
             rg.addView(rb);
         }
         rg.check(1000 + Math.max(0, Math.min(2, rounds - 1)));
         LinearLayout.LayoutParams rglp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        rglp.topMargin = dp(6);
+        rglp.topMargin = dp(4);
         box.addView(rg, rglp);
 
+        // ③ 诊断信息
         View div = new View(this);
         div.setBackgroundColor(0xFFEAECF0);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        dlp.topMargin = dp(8);
+        dlp.topMargin = dp(10);
         dlp.bottomMargin = dp(10);
         box.addView(div, dlp);
 
         TextView diag = new TextView(this);
-        diag.setText("最近一次发出的信号（排查问题用）\n"
-                + (lastCode == 0 ? "还没有发送过" : MideaProtocol.hex(lastCode)));
+        diag.setText("本机红外：" + ir.describe() + "\n"
+                + "自检：用另一台手机的相机对着本机顶部，按一下电源键，相机里应能看到紫白色闪光。\n"
+                + "最近一次发出的信号（排查问题用）：\n"
+                + (lastSent.length() == 0 ? "还没有发送过" : lastSent));
         diag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         diag.setTextColor(C_MUTED);
         diag.setTypeface(Typeface.MONOSPACE);
@@ -829,21 +934,32 @@ public class MainActivity extends Activity {
         diag.setLineSpacing(dp(3), 1f);
         box.addView(diag);
 
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+
         new AlertDialog.Builder(this)
                 .setTitle("设置")
-                .setView(box)
+                .setView(sv)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
+                        int pid = prg.getCheckedRadioButtonId();
+                        if (pid >= 2000) {
+                            View v = prg.findViewById(pid);
+                            if (v != null && v.getTag() instanceof Integer) {
+                                proto = ((Integer) v.getTag()).intValue();
+                            }
+                        }
                         int id = rg.getCheckedRadioButtonId();
                         if (id >= 1000) {
                             View v = rg.findViewById(id);
                             if (v != null && v.getTag() instanceof Integer) {
                                 rounds = ((Integer) v.getTag()).intValue();
-                                save();
-                                say("已保存：每次发射 " + rounds + " 轮");
                             }
                         }
+                        refreshUi();
+                        save();
+                        say("已保存：每次发射 " + rounds + " 轮");
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -862,6 +978,7 @@ public class MainActivity extends Activity {
                 .putBoolean("sleep", sleep)
                 .putInt("timer", timerHours)
                 .putInt("rounds", rounds)
+                .putInt("proto", proto)
                 .apply();
     }
 
@@ -873,6 +990,8 @@ public class MainActivity extends Activity {
         sleep = prefs.getBoolean("sleep", false);
         timerHours = prefs.getInt("timer", 0);
         rounds = prefs.getInt("rounds", 1);
+        proto = prefs.getInt("proto", 0);
+        if (proto < 0 || proto > 2) proto = 0;
         if (mode < 0 || mode > 4) mode = MideaProtocol.MODE_COOL;
         if (fan < 0 || fan > 3) fan = MideaProtocol.FAN_AUTO;
         if (temp < MideaProtocol.MIN_TEMP || temp > MideaProtocol.MAX_TEMP) temp = 26;
